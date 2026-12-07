@@ -55,13 +55,6 @@ typedef struct{
     volatile int32_t can_now_time;
 } Motor;
 
-typedef struct
-{
-  uint16_t CANID;
-  uint8_t motorID;
-  float trgVel;
-} hiradora;
-
 typedef float float32_t;
 typedef uint16_t float16_t;
 
@@ -153,9 +146,6 @@ int len;
 uint8_t init_pin = 0;
 int is_outer_loop=0;
 
-volatile float robstride_angle = 0.0;//アームの現在角度
-volatile float robstride_angle_target = 0.0;
-
 volatile float robomas_target_angle = 0.0;
 volatile float target_angle_202 = 0.0f;       
 volatile float target_angle_201 = 0.0f; 
@@ -186,7 +176,6 @@ void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings);
 void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader);
 HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader);
 
-void move_hiradora(hiradora *Hiradora_handler);
 void move_motor(Motor *motor_typedef);
 void update_total_angle(Motor *m);
 int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosagoukei, volatile float *lowpastgosa, float gravity, int cutoff, volatile float *maenogosa, int h);
@@ -243,7 +232,6 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
           break;
           case motor_target:
             u8_to_float(RxData,rxdata_f,len);
-            robstride_angle_target = rxdata_f[0];
             robomas_target_angle  = rxdata_f[3]*8192.0 / 360.0 * 180.0 /M_PI*36;
           break;
           default:
@@ -453,10 +441,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     if(send_counter >= 10){
       send_counter = 0;
       float robomas_angle = motors[0].rotate_total_angle /  8192.0 * 2 * M_PI;
-      float motor_angle[2] = {robstride_angle,robomas_angle};
+      float motor_angle[1] = {robomas_angle};
 
-      uint8_t tx_angle[8];
-      float_to_u8(motor_angle,tx_angle,2);
+      uint8_t tx_angle[4];
+      float_to_u8(motor_angle,tx_angle,1);
 
       FDCAN_TxHeaderTypeDef TxHeader_angle = TxHeader;
       CAN_SEND(responce_CANID, FDCAN_DLC_BYTES_8, tx_angle, &hfdcan1, &TxHeader_angle);
@@ -1159,17 +1147,11 @@ void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
 HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader)
 {
   FDCAN_FilterTypeDef FDCAN_Filter_settings;
-  FDCAN_FilterTypeDef FDCAN_Filter_settings_robstride;
   motor_CAN_filter_init(&FDCAN_Filter_settings);
   motor_CAN_txheader_init(Htxheader);
   if (HAL_OK != HAL_FDCAN_ConfigFilter(&hfdcan3, &FDCAN_Filter_settings))
   {
     printf("fdcan_configfilter is error\r\n");
-    return HAL_ERROR;
-  }
-  if (HAL_OK != HAL_FDCAN_ConfigFilter(&hfdcan3, &FDCAN_Filter_settings_robstride))
-  {
-    printf("fdcan_configfilter robstride is error\r\n");
     return HAL_ERROR;
   }
   if (HAL_OK != HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE))
