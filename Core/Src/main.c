@@ -59,23 +59,6 @@ typedef struct{
 typedef float float32_t;
 typedef uint16_t float16_t;
 
-typedef struct
-{
-  int32_t position;  // Current position (rad)
-  int16_t velocity;  // Current velocity (rad/s)
-  int16_t torque;    // Current torque (Nm)
-  uint8_t mode;      // Current mode
-  uint8_t error;
-}motor_status;
-
-typedef struct
-{
-  int16_t p_des;     // Target position (rad)
-  int16_t v_des;     // Target velocity (rad/s)
-  uint16_t kp;       // Position gain
-  uint16_t kd;       // Velocity gain
-  int16_t t_ff;      // Feed-forward torque (Nm)
-}mit_command;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -178,9 +161,6 @@ HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader);
 void move_motor(Motor *motor_typedef);
 void update_total_angle(Motor *m);
 int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosagoukei, volatile float *lowpastgosa, float gravity, int cutoff, volatile float *maenogosa, int h);
-
-float16_t convert_f32_f16(float32_t);
-float32_t convert_f16_f32(float16_t);
 
 /* USER CODE END PFP */
 
@@ -1167,61 +1147,6 @@ void move_motor(Motor *motor_typedef)
   CAN_SEND(0x200, FDCAN_DLC_BYTES_8, TxData, &hfdcan3, &TxHeader_motor);
 }
 
-float16_t convert_f32_f16(float32_t fp32){
-    uint32_t fp32_bits = *(uint32_t*)&fp32;
-    uint16_t sign = (fp32_bits >> 31) & 1;
-    uint16_t exponent = (fp32_bits >> 23) & 0xff;
-    uint32_t mantissa = fp32_bits & 0x7fffff;
-    uint16_t fp16_bits;
-
-    if(exponent == 0xFF){
-        if(mantissa == 0){
-            //NaN
-            fp16_bits = 0x1F << 10 | 1;
-        }else{
-            //+inf/-inf
-            fp16_bits = sign << 15 | 0x1F << 10;
-        }
-    }else{
-        if(exponent > 16 + 127){
-            //Overflow
-            fp16_bits = sign << 15 | 0x1F << 10;
-        }else if(exponent < - 15 + 127){
-            //Underflow
-            return sign << 15;
-        }else{
-            fp16_bits = sign << 15 | (exponent + 15 - 127) << 10 | mantissa >> 14;
-        }
-    }
-    return *(float16_t*)&fp16_bits;
-}
-
-float32_t convert_f16_f32(float16_t fp16){
-    uint16_t fp16_bits = *(uint16_t*)&fp16;
-    uint32_t sign = (fp16_bits >> 15) & 1;
-    uint32_t exponent = (fp16_bits >> 10) & 0x1F;
-    uint32_t mantissa = fp16_bits & 0x3FF;
-    uint32_t fp32_bits = 0;
-
-    if(exponent == 0x1F){
-        if(mantissa == 0){
-            //NaN
-            fp32_bits = 0xFF << 23 | 1;
-        }else{
-            //+inf/-inf
-            fp32_bits = sign << 31 | 0xFF << 23;
-        }
-    }else{
-        if(exponent == 0){
-            fp32_bits = sign << 31;
-        }else{
-            fp32_bits = sign << 31 | (exponent - 15 + 127) << 23 | mantissa << 14;
-        }
-    }
-
-    return *(float32_t*)&fp32_bits;
-}
-
 void update_total_angle(Motor *m) {
     int16_t diff = m->angle_feedback - m->rotate_last_time_angle;
     if (diff > 4096) {
@@ -1263,21 +1188,6 @@ int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosa
     }
     
     return (int16_t)syuusokuryoku;
-}
-
-void mit_to_u8(mit_command *cmd, uint8_t *txdata, uint8_t *txdata2)
-{
-  txdata[0] = (uint8_t)(((uint16_t)cmd->p_des >> 8) & 0xFF);
-  txdata[1] = (uint8_t)((uint16_t)cmd->p_des & 0xFF);
-  txdata[2] = (uint8_t)(((uint16_t)cmd->v_des >> 8) & 0xFF);
-  txdata[3] = (uint8_t)((uint16_t)cmd->v_des & 0xFF);
-  txdata[4] = (uint8_t)(((uint16_t)cmd->kp >> 8) & 0xFF);
-  txdata[5] = (uint8_t)((uint16_t)cmd->kp & 0xFF);
-  txdata[6] = (uint8_t)(((uint16_t)cmd->kd >> 8) & 0xFF);
-  txdata[7] = (uint8_t)((uint16_t)cmd->kd & 0xFF);
-
-  txdata2[0] = (uint8_t)(((uint16_t)cmd->t_ff >> 8) & 0xFF);
-  txdata2[1] = (uint8_t)((uint16_t)cmd->t_ff & 0xFF);
 }
 
 /* USER CODE END 4 */
