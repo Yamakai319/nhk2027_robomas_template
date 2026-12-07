@@ -33,13 +33,13 @@ typedef struct{
     volatile float speed_total_difference;
     volatile float speed_last_time_difference;   
     float Kp, Ki, Kd, Ka;
-    volatile uint16_t angle_data;   
-    volatile int16_t speed;
+    volatile uint16_t angle_feedback;   
+    volatile int16_t speed_feedback;
     volatile uint16_t can_id; 
     int16_t speed_target;
     int16_t current_target;
     volatile uint16_t angle;
-    volatile float current;
+    volatile float current_feedback;
     volatile float lowpass_difference;
     volatile float angle_target;
     volatile float last_time_angle;
@@ -53,6 +53,7 @@ typedef struct{
     int16_t now_current; 
     int16_t to_send_current;
     volatile int32_t can_now_time;
+    
 } Motor;
 
 typedef float float32_t;
@@ -81,9 +82,7 @@ typedef struct
 /* USER CODE BEGIN PD */
 #define CAN_ID_MACRO_kaetekudasai 0x7FEU // example CAN ID macro for testing
 #define MAIN_CANID 0xFE
-#define robo_ID 0x1
 #define responce_CANID    0x211
-#define robstride_target 0x211
 #define robomas_target 0x212
 #define motor_target 0x311
 #define MOTOR_POWER_LOST_CANID 0x520     //モーターの電源がきれたことをcanで送信する時のid
@@ -275,7 +274,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     /*初期状態でリミットスイッチを押しているか判定*/
     if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) == GPIO_PIN_SET  && init_flag_201 == 0 && motors[0].init_flag == 1)   // PC1: motors[0](0x201)用。実際の押下時レベルに合わせて条件を要確認
     {
-      motors[0].rotate_last_time_angle   = motors[0].angle_data;
+      motors[0].rotate_last_time_angle   = motors[0].angle_feedback;
       motors[0].rotate_total_angle       = 0;
       motors[0].angle_target             = 0.0f;
       motors[0].angle_total_difference   = 0;
@@ -289,7 +288,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     }
   if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_0) == GPIO_PIN_RESET && init_flag_202 == 0 && motors[1].init_flag == 1) // PC0: motors[1](0x202)用。実際の押下時レベルに合わせて条件を要確認
   {
-    motors[1].rotate_last_time_angle   = motors[1].angle_data;
+    motors[1].rotate_last_time_angle   = motors[1].angle_feedback;
     motors[1].rotate_total_angle       = 0;
     motors[1].angle_target             = 0.0f;
     motors[1].angle_total_difference   = 0;
@@ -329,7 +328,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         }
       }
 
-      motors[h].rotate_now_angle = motors[h].angle_data;
+      motors[h].rotate_now_angle = motors[h].angle_feedback;
       update_total_angle(&motors[h]);
 
       if (mode[h] == 1) {
@@ -342,7 +341,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         is_outer_loop = 0;
 
         karentobaryu = (int)pid(
-          (float)motors[h].speed, (float)motors[h].speed_target,
+          (float)motors[h].speed_feedback, (float)motors[h].speed_target,
           motors[h].Kp, motors[h].Ki, motors[h].Kd,
           &motors[h].speed_total_difference, &motors[h].lowpass_difference,
         gravity, cutoff, &motors[h].speed_last_time_difference, h);
@@ -367,7 +366,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         motors[h].Kd = 10.0f;
         is_outer_loop = 0;
         karentobaryu = (int)pid(
-        (float)motors[h].speed, (float)motors[h].speed_target,
+        (float)motors[h].speed_feedback, (float)motors[h].speed_target,
         motors[h].Kp, motors[h].Ki, motors[h].Kd,
         &motors[h].speed_total_difference, &motors[h].lowpass_difference,
         gravity, cutoff, &motors[h].speed_last_time_difference, h);
@@ -381,7 +380,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
           karentobaryu = (int)(karentobaryu * scale);
         }
 
-        int speed_abs = (int)motors[h].speed;
+        int speed_abs = (int)motors[h].speed_feedback;
         if (speed_abs < 0) speed_abs = -speed_abs;
 
         static uint32_t allowable_error[4] = {0};
@@ -418,7 +417,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         send1FF_flag = 1;
       }
 
-      motors[h].angle = motors[h].angle_data * 360 / 8192;
+      motors[h].angle = motors[h].angle_feedback * 360 / 8192;
     }
 
     if (send200_flag) {
@@ -476,7 +475,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   if (GPIO_Pin == GPIO_PIN_0) //0x202用リミットスイッチ
   {
     // 角度を0とみなす処理は毎回
-    motors[1].rotate_last_time_angle   = motors[1].angle_data;
+    motors[1].rotate_last_time_angle   = motors[1].angle_feedback;
     motors[1].rotate_total_angle       = 0;
     motors[1].angle_target             = 0.0f;
     motors[1].angle_total_difference   = 0;
@@ -499,7 +498,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     if (!homing_done_201)
     {
       // 角度を0とみなす処理は毎回
-      motors[0].rotate_last_time_angle   = motors[0].angle_data;
+      motors[0].rotate_last_time_angle   = motors[0].angle_feedback;
       motors[0].rotate_total_angle       = 0;
       motors[0].angle_target             = 0.0f;
       motors[0].angle_total_difference   = 0;
@@ -513,7 +512,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   }
 }
 
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) { //FDCAN3の受信割り込み
 
   uint8_t RxData[8] = {0};
   FDCAN_RxHeaderTypeDef RxHeader;
@@ -524,33 +523,17 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
       Error_Handler();
     }
     
-    if (FDCAN_STANDARD_ID == RxHeader.IdType)
-    {
+    if (FDCAN_STANDARD_ID == RxHeader.IdType){
       // モーター情報の更新 (Input 2のロジックを採用)
       for (int i = 0; i < 4; i++) {
         if (RxHeader.Identifier == motors[i].can_id) {
-          motors[i].angle_data = (uint16_t)((RxData[0] << 8) | RxData[1]);
-          motors[i].speed = (int16_t)((RxData[2] << 8) | RxData[3]);
-          motors[i].now_current = (int16_t)((RxData[4] << 8) | RxData[5]); // トルク電流
+          motors[i].angle_feedback= (uint16_t)((RxData[0] << 8) | RxData[1]); //角度
+          motors[i].speed_feedback = (int16_t)((RxData[2] << 8) | RxData[3]); //回転速度
+          motors[i].current_feedback = (int16_t)((RxData[4] << 8) | RxData[5]); // トルク電流
           motors[i].init_flag = 1;
           motors[i].can_now_time = HAL_GetTick();
         }
       }
-    }
-    else if (FDCAN_EXTENDED_ID == RxHeader.IdType)
-    {
-      uint8_t cmd_type = (RxHeader.Identifier >> 24) & 0x1F;
-      uint8_t motor_id = (RxHeader.Identifier >> 8) & 0xFF; // 下位8bitがモーターID
-
-      if (cmd_type == 0x00)
-      {
-        get_id = (uint16_t)((RxHeader.Identifier >> 8) & 0xFFFFu);
-      }
-      else if (cmd_type == 0x02) // Motor operation status feedback
-      {
-
-      }
-      
     }
   }
 }
@@ -607,8 +590,8 @@ int main(void)
     
     motors[i].speed_total_difference = 0;
     motors[i].speed_last_time_difference = 0;
-    motors[i].speed = 0;
-    motors[i].angle_data = 0;
+    motors[i].speed_feedback = 0;
+    motors[i].angle_feedback = 0;
     motors[i].rotate_total_angle = 0;      // とりあえず0
     motors[i].lowpass_difference = 0;
   }
@@ -638,7 +621,7 @@ int main(void)
   printf("Motor data received. Setting current position as ZERO.\r\n");
 
   for (int i = 0; i < 4; i++) {
-  motors[i].rotate_last_time_angle = motors[i].angle_data; 
+  motors[i].rotate_last_time_angle = motors[i].angle_feedback; 
   motors[i].rotate_total_angle = 0; 
   motors[i].angle_target = 0.0f;   // 0度
   motors[i].angle_total_difference = 0;
@@ -1240,7 +1223,7 @@ float32_t convert_f16_f32(float16_t fp16){
 }
 
 void update_total_angle(Motor *m) {
-    int16_t diff = m->angle_data - m->rotate_last_time_angle;
+    int16_t diff = m->angle_feedback - m->rotate_last_time_angle;
     if (diff > 4096) {
         diff -= 8192;
     }
@@ -1248,7 +1231,7 @@ void update_total_angle(Motor *m) {
         diff += 8192;
     }
     m->rotate_total_angle += diff;
-    m->rotate_last_time_angle = m->angle_data;
+    m->rotate_last_time_angle = m->angle_feedback;
 }
 
 int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosagoukei, volatile float *lowpastgosa, float gravity, int cutoff, volatile float *maenogosa, int h) {
