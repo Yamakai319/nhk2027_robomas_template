@@ -29,37 +29,53 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef struct{
-    //モーター設定
-    volatile float speed_total_difference;
-    volatile float speed_last_time_difference;   
-    float Kp, Ki, Kd, Ka;
-    volatile uint16_t can_id; 
-    int16_t current_command;
-    volatile uint16_t angle;
-    volatile float lowpass_difference;
-    volatile float last_time_angle;
-    volatile float angle_total_difference;
-    volatile float angle_last_time_difference; 
-    volatile float angle_lowpass_difference;
-    volatile int16_t rotate_last_time_angle;
-    volatile int32_t rotate_total_angle; 
-    volatile int16_t rotate_now_angle;
-    int16_t now_current; 
-    int16_t to_send_current;
+typedef enum {
+  MOTOR_CONTROL_DISABLED,
+  MOTOR_CONTROL_CURRENT,
+  MOTOR_CONTROL_SPEED,
+  MOTOR_CONTROL_POSITION,
+} MotorControlMode;
 
-    // フィードバック系統
-    volatile uint16_t angle_feedback;   
-    volatile int16_t speed_feedback;
-    volatile float current_feedback;
-    int init_flag;
-    volatile int32_t can_now_time;
+/* One controller owns both its gains and its runtime state. */
+typedef struct {
+  float kp;
+  float ki;
+  float kd;
+  float integral;
+  float previous_error;
+  float derivative_filtered;
+  float output_limit;
+} PidController;
 
-    //制御目標
-    int16_t speed_target;
-    int16_t current_target;
-    volatile float angle_target;
+typedef struct {
+  volatile uint16_t encoder_raw;          /* 0..8191, written by CAN ISR */
+  volatile int16_t speed_rpm;             /* written by CAN ISR */
+  volatile int16_t current_raw;           /* written by CAN ISR */
+  volatile uint32_t last_feedback_ms;     /* written by CAN ISR */
+  volatile uint8_t received;
 
+  uint16_t encoder_raw_previous;          /* for multi-turn position update */
+  int32_t position_count;                 /* multi-turn encoder count */
+} MotorFeedback;
+
+typedef struct {
+  volatile float position_count;
+  volatile int16_t speed_rpm;
+  volatile int16_t current;
+} MotorTarget;
+
+typedef struct {
+  uint16_t can_id;                        /* fixed configuration */
+  MotorControlMode mode;
+  int16_t speed_limit_rpm;
+  int16_t current_limit;
+
+  MotorFeedback feedback;
+  MotorTarget target;
+  PidController position_pid;
+  PidController speed_pid;
+
+  int16_t current_command;                /* final command sent to the ESC */
 } Motor;
 
 typedef float float32_t;
@@ -76,8 +92,12 @@ typedef uint16_t float16_t;
 #define motor_target 0x311
 #define MOTOR_POWER_LOST_CANID 0x520     //モーターの電源がきれたことをcanで送信する時のid
 
-#define motor_timeout_ms 500             //モーターの通信がきれてから電源がきれたと判断する時間
-#define HOMING_SPEED 500
+#define MOTOR_TIMEOUT_MS 500U
+#define HOMING_SPEED_RPM 500
+#define CONTROL_PERIOD_S 0.001f
+#define MOTOR_CURRENT_LIMIT 16384
+#define MOTOR_SPEED_LIMIT_RPM 5200
+#define ENCODER_COUNTS_PER_REV 8192
 
 enum
 {
@@ -112,25 +132,9 @@ volatile uint32_t can_rx_error_count = 0;
 volatile uint8_t homing_done_201 = 0;   
 volatile uint8_t homing_done_202 = 0;   
 
-int mode[4] = {1,1,1,1};  // 0:位置制御, 1:速度制御, 2:カスケード制御, 3:電流制御
-int motor_power_lost_flag[4] = {0, 0, 0, 0};
 Motor motors[4]; // PID制御対象のモーター(ID 0x201~0x204想定)
-uint8_t TxData[8] = {0};
-uint8_t TxData2[8] = {0};
-uint16_t kaitensuu = (uint16_t)(1.4 * 60);
-uint8_t cutoff = 8;
-uint16_t gravity = 0;
-
-float syuusokuryoku = 0;
 uint8_t TxData200[8] = {0}; // ID 1-4 (0x200で送信)用
 uint8_t TxData1FF[8] = {0}; // ID 5-8 (0x1FFで送信)用
-
-uint8_t get_id = 0;
-uint8_t motor_state=0;
-int64_t Elapsed_time;
-int len;
-uint8_t init_pin = 0;
-int is_outer_loop=0;
 
 volatile float robomas_target_angle = 0.0;
 volatile float target_angle_202 = 0.0f;       
@@ -162,9 +166,12 @@ void motor_CAN_filter_init(FDCAN_FilterTypeDef *Hfdcan_Filter_Settings);
 void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader);
 HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader);
 
-void move_motor(Motor *motor_typedef);
 void update_total_angle(Motor *m);
-int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosagoukei, volatile float *lowpastgosa, float gravity, int cutoff, volatile float *maenogosa, int h);
+void motor_set_home(Motor *motor);
+void pid_reset(PidController *pid);
+float pid_step(PidController *pid, float target, float feedback);
+void motor_control_update(Motor *motor, MotorControlMode active_mode);
+int16_t clamp_i16(int32_t value, int16_t limit);
 
 /* USER CODE END PFP */
 
@@ -236,8 +243,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
   uint32_t now = HAL_GetTick();
 
   for (int h = 0; h < 2; h++) {  
-    if (motors[h].init_flag == 1) {
-      if (1199 > (now - motors[h].can_now_time) && (now - motors[h].can_now_time) > motor_timeout_ms) {
+    if (motors[h].feedback.received) {
+      if (1199U > (now - motors[h].feedback.last_feedback_ms) &&
+          (now - motors[h].feedback.last_feedback_ms) > MOTOR_TIMEOUT_MS) {
         // 電源断が続いている間、0.5から1.2秒の間は毎回送信
         int32_t power_status = 1;     
         uint8_t pwr_data[8] = {0};
@@ -250,7 +258,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
   }
 
   // モーター0が一度でも通信できていて、かつ最後の通信から1200ms以上経過したら電源が切れたと判断
-  if (motors[0].init_flag == 1 && (now - motors[0].can_now_time) > 1200) {
+  if (motors[0].feedback.received && (now - motors[0].feedback.last_feedback_ms) > 1200U) {
     NVIC_SystemReset(); // マイコン自身を強制的に再起動（初期化）する
   }
 
@@ -261,31 +269,17 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     static int init_flag_202 = 0;
     
     /*初期状態でリミットスイッチを押しているか判定*/
-    if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) == GPIO_PIN_SET  && init_flag_201 == 0 && motors[0].init_flag == 1)   // PC1: motors[0](0x201)用。実際の押下時レベルに合わせて条件を要確認
+    if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) == GPIO_PIN_SET &&
+        init_flag_201 == 0 && motors[0].feedback.received)
     {
-      motors[0].rotate_last_time_angle   = motors[0].angle_feedback;
-      motors[0].rotate_total_angle       = 0;
-      motors[0].angle_target             = 0.0f;
-      motors[0].angle_total_difference   = 0;
-      motors[0].angle_last_time_difference = 0;
-      motors[0].angle_lowpass_difference = 0;
-      motors[0].speed_total_difference   = 0;
-      motors[0].speed_last_time_difference = 0;
-      motors[0].lowpass_difference       = 0;
+      motor_set_home(&motors[0]);
       homing_done_201 = 1;
       init_flag_201 = 1;
     }
-  if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_0) == GPIO_PIN_RESET && init_flag_202 == 0 && motors[1].init_flag == 1) // PC0: motors[1](0x202)用。実際の押下時レベルに合わせて条件を要確認
+    if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_0) == GPIO_PIN_RESET &&
+        init_flag_202 == 0 && motors[1].feedback.received)
   {
-    motors[1].rotate_last_time_angle   = motors[1].angle_feedback;
-    motors[1].rotate_total_angle       = 0;
-    motors[1].angle_target             = 0.0f;
-    motors[1].angle_total_difference   = 0;
-    motors[1].angle_last_time_difference = 0;
-    motors[1].angle_lowpass_difference = 0;
-    motors[1].speed_total_difference   = 0;
-    motors[1].speed_last_time_difference = 0;
-    motors[1].lowpass_difference       = 0;
+    motor_set_home(&motors[1]);
     homing_done_202 = 1;
     init_flag_202 = 1;
   }
@@ -303,95 +297,23 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         homing_ready = homing_done_202;
       }
 
+      MotorControlMode active_mode = motors[h].mode;
       if (need_homing && !homing_ready) {
-        mode[h] = 1; // 原点探索中: 速度制御
-      } else {
-        mode[h] = 2; // カスケード制御(通常運転)
+        active_mode = MOTOR_CONTROL_SPEED;
+        motors[h].target.speed_rpm = HOMING_SPEED_RPM;
+      } else if (motors[h].mode == MOTOR_CONTROL_POSITION) {
         if (motors[h].can_id == 0x201) {
-          motors[h].angle_target = target_angle_201;
-          if (motors[h].angle_target > 0.0f) {  
-            motors[h].angle_target = 0.0f;
+          motors[h].target.position_count = target_angle_201;
+          if (motors[h].target.position_count > 0.0f) {
+            motors[h].target.position_count = 0.0f;
           }
         } else if (motors[h].can_id == 0x202) {
-          motors[h].angle_target = target_angle_202;
+          motors[h].target.position_count = target_angle_202;
         }
       }
 
-      motors[h].rotate_now_angle = motors[h].angle_feedback;
       update_total_angle(&motors[h]);
-
-      if (mode[h] == 1) {
-        //一定速度でリミットスイッチに向かって回転
-        motors[h].speed_target = HOMING_SPEED;
-        
-        motors[h].Kp = 5.0f;
-        motors[h].Ki = 1.0f;
-        motors[h].Kd = 10.0f;
-        is_outer_loop = 0;
-
-        motors[h].current_command = (int)pid(
-          (float)motors[h].speed_feedback, (float)motors[h].speed_target,
-          motors[h].Kp, motors[h].Ki, motors[h].Kd,
-          &motors[h].speed_total_difference, &motors[h].lowpass_difference,
-        gravity, cutoff, &motors[h].speed_last_time_difference, h);
-      }
-
-      if (mode[h] == 2) {
-        // (ここから下は既存のカスケード制御ロジックをそのまま)
-        motors[h].Kp = 1.2f;
-        motors[h].Ki = 0.0f;
-        motors[h].Kd = 0.0f;
-        is_outer_loop = 1;
-        motors[h].speed_target = (int)pid(
-        (float)motors[h].rotate_total_angle, motors[h].angle_target,
-        motors[h].Kp, motors[h].Ki, motors[h].Kd,
-        &motors[h].angle_total_difference, &motors[h].angle_lowpass_difference,
-        gravity, cutoff, &motors[h].angle_last_time_difference, h);
-        if (motors[h].speed_target >  5200) motors[h].speed_target =  5200;
-        if (motors[h].speed_target < -5200) motors[h].speed_target = -5200;
-
-        motors[h].Kp = 5.0f;
-        motors[h].Ki = 1.0f;
-        motors[h].Kd = 10.0f;
-        is_outer_loop = 0;
-        motors[h].current_command = (int)pid(
-        (float)motors[h].speed_feedback, (float)motors[h].speed_target,
-        motors[h].Kp, motors[h].Ki, motors[h].Kd,
-        &motors[h].speed_total_difference, &motors[h].lowpass_difference,
-        gravity, cutoff, &motors[h].speed_last_time_difference, h);
-
-        int error_abs = (int)(motors[h].angle_target - motors[h].rotate_total_angle);
-        if (error_abs < 0) error_abs = -error_abs;
-          #define SOFTZONE 60
-        if (error_abs < SOFTZONE) {
-          float scale = (float)error_abs / (float)SOFTZONE;
-        if (scale < 0.2f) scale = 0.2f;
-          motors[h].current_command = (int)(motors[h].current_command * scale);
-        }
-
-        int speed_abs = (int)motors[h].speed_feedback;
-        if (speed_abs < 0) speed_abs = -speed_abs;
-
-        static uint32_t allowable_error[4] = {0};
-        if (error_abs < 40 && speed_abs < 40) allowable_error[h] = 1;
-        if (error_abs > 80)                   allowable_error[h] = 0;
-
-        if (allowable_error[h]) {
-          motors[h].current_command = 0;
-          motors[h].angle_total_difference = 0;
-          motors[h].speed_total_difference = 0;
-          motors[h].angle_last_time_difference = 0;
-          motors[h].speed_last_time_difference = 0;
-        }
-      }
-      if (mode[h] == 3) { // 電流制御
-        motors[h].current_target=1000;
-        // motors[h].Kp = 15.0;
-        // motors[h].Ki = 8.0;
-        // motors[h].Kd = 0.0;
-        //motors[h].current_command=(int)(pid(motors[h].c_current,motors[h].cmokuhyou,motors[h].Kp,motors[h].Ki,motors[h].Kd,&motors[h].gosagoukei,&motors[h].lowpastgosa,gravity,cutoff,&motors[h].maenogosa)); 
-        motors[h].current_command = motors[h].current_target;
-      }
+      motor_control_update(&motors[h], active_mode);
 
       // 送信データの作成
       if (motors[h].can_id >= 0x201 && motors[h].can_id <= 0x204) {
@@ -406,7 +328,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         send1FF_flag = 1;
       }
 
-      motors[h].angle = motors[h].angle_feedback * 360 / 8192;
     }
 
     if (send200_flag) {
@@ -428,14 +349,15 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
     send_counter++;
     if(send_counter >= 10){
       send_counter = 0;
-      float robomas_angle = motors[0].rotate_total_angle /  8192.0 * 2 * M_PI;
+      float robomas_angle = motors[0].feedback.position_count /
+                             (float)ENCODER_COUNTS_PER_REV * 2.0f * M_PI;
       float motor_angle[1] = {robomas_angle};
 
       uint8_t tx_angle[4];
       float_to_u8(motor_angle,tx_angle,1);
 
       FDCAN_TxHeaderTypeDef TxHeader_angle = TxHeader;
-      CAN_SEND(responce_CANID, 8U, tx_angle, &hfdcan1, &TxHeader_angle);
+      CAN_SEND(responce_CANID, 4U, tx_angle, &hfdcan1, &TxHeader_angle);
 
     }
   }
@@ -463,16 +385,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   if (GPIO_Pin == GPIO_PIN_0) //0x202用リミットスイッチ
   {
-    // 角度を0とみなす処理は毎回
-    motors[1].rotate_last_time_angle   = motors[1].angle_feedback;
-    motors[1].rotate_total_angle       = 0;
-    motors[1].angle_target             = 0.0f;
-    motors[1].angle_total_difference   = 0;
-    motors[1].angle_last_time_difference = 0;
-    motors[1].angle_lowpass_difference = 0;
-    motors[1].speed_total_difference   = 0;
-    motors[1].speed_last_time_difference = 0;
-    motors[1].lowpass_difference       = 0;
+    motor_set_home(&motors[1]);
 
     // ホーミング完了フラグは最初の1回だけ
     if (!homing_done_202)
@@ -486,16 +399,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     // ホーミング完了フラグは最初の1回だけ
     if (!homing_done_201)
     {
-      // 角度を0とみなす処理は毎回
-      motors[0].rotate_last_time_angle   = motors[0].angle_feedback;
-      motors[0].rotate_total_angle       = 0;
-      motors[0].angle_target             = 0.0f;
-      motors[0].angle_total_difference   = 0;
-      motors[0].angle_last_time_difference = 0;
-      motors[0].angle_lowpass_difference = 0;
-      motors[0].speed_total_difference   = 0;
-      motors[0].speed_last_time_difference = 0;
-      motors[0].lowpass_difference       = 0;
+      motor_set_home(&motors[0]);
       homing_done_201 = 1;
     }
   }
@@ -516,11 +420,11 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
       // モーター情報の更新 (Input 2のロジックを採用)
       for (int i = 0; i < 4; i++) {
         if (RxHeader.Identifier == motors[i].can_id) {
-          motors[i].angle_feedback= (uint16_t)((RxData[0] << 8) | RxData[1]); //角度
-          motors[i].speed_feedback = (int16_t)((RxData[2] << 8) | RxData[3]); //回転速度
-          motors[i].current_feedback = (int16_t)((RxData[4] << 8) | RxData[5]); // トルク電流
-          motors[i].init_flag = 1;
-          motors[i].can_now_time = HAL_GetTick();
+          motors[i].feedback.encoder_raw = (uint16_t)((RxData[0] << 8) | RxData[1]);
+          motors[i].feedback.speed_rpm = (int16_t)((RxData[2] << 8) | RxData[3]);
+          motors[i].feedback.current_raw = (int16_t)((RxData[4] << 8) | RxData[5]);
+          motors[i].feedback.received = 1U;
+          motors[i].feedback.last_feedback_ms = HAL_GetTick();
         }
       }
     }
@@ -562,19 +466,14 @@ int main(void)
   MX_TIM6_Init();
   MX_FDCAN3_Init();
   /* USER CODE BEGIN 2 */
-  for (int i = 0; i < 4; i++) { //モーター構造体の初期化
-    motors[i].Kp = 1.0;     // 位置制御用ゲイン (調整してください)
-    motors[i].Ki = 0.0; 
-    motors[i].Kd = 0.0;     // 必要に応じて入れる
+  for (int i = 0; i < 4; i++) {
     motors[i].can_id = 0x201 + i;
-    motors[i].init_flag = 0;
-    
-    motors[i].speed_total_difference = 0;
-    motors[i].speed_last_time_difference = 0;
-    motors[i].speed_feedback = 0;
-    motors[i].angle_feedback = 0;
-    motors[i].rotate_total_angle = 0;      // とりあえず0
-    motors[i].lowpass_difference = 0;
+    motors[i].mode = MOTOR_CONTROL_POSITION;
+    motors[i].speed_limit_rpm = MOTOR_SPEED_LIMIT_RPM;
+    motors[i].current_limit = MOTOR_CURRENT_LIMIT;
+    motors[i].position_pid = (PidController){.kp = 1.2f, .output_limit = MOTOR_SPEED_LIMIT_RPM};
+    motors[i].speed_pid = (PidController){.kp = 5.0f, .ki = 1.0f, .kd = 0.0f,
+                                           .output_limit = MOTOR_CURRENT_LIMIT};
   }
 
   //FDCANの初期化・通信開始
@@ -592,7 +491,7 @@ int main(void)
   while (1) {
     int ready_count = 0;
     for (int i = 0; i < 4; i++) {
-      if (motors[i].init_flag == 1) {
+      if (motors[i].feedback.received) {
         ready_count++;
       }
     }
@@ -607,12 +506,7 @@ int main(void)
   printf("Motor data received. Setting current position as ZERO.\r\n");
 
   for (int i = 0; i < 4; i++) {
-  motors[i].rotate_last_time_angle = motors[i].angle_feedback; 
-  motors[i].rotate_total_angle = 0; 
-  motors[i].angle_target = 0.0f;   // 0度
-  motors[i].angle_total_difference = 0;
-  motors[i].angle_last_time_difference = 0;
-  motors[i].angle_lowpass_difference = 0;
+    motor_set_home(&motors[i]);
   }
 
   // タイマー割り込みを有効化する前に割り込みフラグをクリアする。
@@ -1120,7 +1014,7 @@ void motor_CAN_txheader_init(FDCAN_TxHeaderTypeDef *Htxheader)
 
 HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader)
 {
-  FDCAN_FilterTypeDef FDCAN_Filter_settings;
+  FDCAN_FilterTypeDef FDCAN_Filter_settings = {0};
   motor_CAN_filter_init(&FDCAN_Filter_settings);
   motor_CAN_txheader_init(Htxheader);
   if (HAL_OK != HAL_FDCAN_ConfigFilter(&hfdcan3, &FDCAN_Filter_settings))
@@ -1147,58 +1041,86 @@ HAL_StatusTypeDef motor_CAN_RxTxSettings_init(FDCAN_TxHeaderTypeDef *Htxheader)
   return HAL_OK;
 }
 
-void move_motor(Motor *motor_typedef)
-{
-  uint8_t TxData[8] = {};
-  for (int i = 0; i < 4; i++)
-  {
-    TxData[i*2] = (uint8_t)(motor_typedef[i].to_send_current >> 8);
-    TxData[i*2 + 1] = (uint8_t)(motor_typedef[i].to_send_current & 0xff);
-  }
-  CAN_SEND(0x200, 8U, TxData, &hfdcan3, &TxHeader_motor);
-}
-
 void update_total_angle(Motor *m) {
-    int16_t diff = m->angle_feedback - m->rotate_last_time_angle;
-    if (diff > 4096) {
-        diff -= 8192;
+    int16_t diff = (int16_t)(m->feedback.encoder_raw - m->feedback.encoder_raw_previous);
+    if (diff > (ENCODER_COUNTS_PER_REV / 2)) {
+        diff -= ENCODER_COUNTS_PER_REV;
     }
-    if (diff < -4096) {
-        diff += 8192;
+    if (diff < -(ENCODER_COUNTS_PER_REV / 2)) {
+        diff += ENCODER_COUNTS_PER_REV;
     }
-    m->rotate_total_angle += diff;
-    m->rotate_last_time_angle = m->angle_feedback;
+    m->feedback.position_count += diff;
+    m->feedback.encoder_raw_previous = m->feedback.encoder_raw;
 }
 
-int pid(float v, float mokuhyou, float p, float i, float d, volatile float *gosagoukei, volatile float *lowpastgosa, float gravity, int cutoff, volatile float *maenogosa, int h) {
-    float current = (float)v;
-    float gosa = (mokuhyou - current);
-    
-    *gosagoukei += gosa * 0.001;
-    if (*gosagoukei > 10000) *gosagoukei = 10000;
-    if (*gosagoukei < -10000) *gosagoukei = -10000;
-    
-    float derivative = (gosa - *maenogosa);
-    *lowpastgosa += (derivative - *lowpastgosa) / cutoff;
-    if (*lowpastgosa > 100) *lowpastgosa = 100;
-    if (*lowpastgosa < -100) *lowpastgosa = -100;
-    
-    if (is_outer_loop) {
-        syuusokuryoku = p * gosa;           // 外側はP制御のみ
-    } else {
-        syuusokuryoku = p * gosa + i * (*gosagoukei) + d * (*lowpastgosa) + gravity;
-        // 内側はフルPID（Ki・Kdが有効になる）
-    }
-    
-    *maenogosa = gosa;
-    
-    if (syuusokuryoku > 16384.0f) {
-        syuusokuryoku = 16384.0f;
-    } else if (syuusokuryoku < -16384.0f) {
-        syuusokuryoku = -16384.0f;
-    }
-    
-    return (int16_t)syuusokuryoku;
+void pid_reset(PidController *pid)
+{
+  pid->integral = 0.0f;
+  pid->previous_error = 0.0f;
+  pid->derivative_filtered = 0.0f;
+}
+
+float pid_step(PidController *pid, float target, float feedback)
+{
+  const float error = target - feedback;
+  const float derivative = (error - pid->previous_error) / CONTROL_PERIOD_S;
+  float output;
+
+  pid->integral += error * CONTROL_PERIOD_S;
+  if (pid->ki != 0.0f) {
+    const float integral_limit = pid->output_limit / fabsf(pid->ki);
+    if (pid->integral > integral_limit) pid->integral = integral_limit;
+    if (pid->integral < -integral_limit) pid->integral = -integral_limit;
+  }
+  pid->derivative_filtered += (derivative - pid->derivative_filtered) / 8.0f;
+  output = pid->kp * error + pid->ki * pid->integral + pid->kd * pid->derivative_filtered;
+
+  if (output > pid->output_limit) output = pid->output_limit;
+  if (output < -pid->output_limit) output = -pid->output_limit;
+  pid->previous_error = error;
+  return output;
+}
+
+int16_t clamp_i16(int32_t value, int16_t limit)
+{
+  if (value > limit) return limit;
+  if (value < -limit) return (int16_t)-limit;
+  return (int16_t)value;
+}
+
+void motor_set_home(Motor *motor)
+{
+  motor->feedback.encoder_raw_previous = motor->feedback.encoder_raw;
+  motor->feedback.position_count = 0;
+  motor->target.position_count = 0.0f;
+  pid_reset(&motor->position_pid);
+  pid_reset(&motor->speed_pid);
+}
+
+void motor_control_update(Motor *motor, MotorControlMode active_mode)
+{
+  float speed_target;
+
+  switch (active_mode) {
+    case MOTOR_CONTROL_CURRENT:
+      motor->current_command = clamp_i16(motor->target.current, motor->current_limit);
+      break;
+    case MOTOR_CONTROL_SPEED:
+      motor->current_command = clamp_i16((int32_t)pid_step(&motor->speed_pid,
+          (float)motor->target.speed_rpm, (float)motor->feedback.speed_rpm), motor->current_limit);
+      break;
+    case MOTOR_CONTROL_POSITION:
+      speed_target = pid_step(&motor->position_pid, motor->target.position_count,
+                              (float)motor->feedback.position_count);
+      motor->target.speed_rpm = clamp_i16((int32_t)speed_target, motor->speed_limit_rpm);
+      motor->current_command = clamp_i16((int32_t)pid_step(&motor->speed_pid,
+          (float)motor->target.speed_rpm, (float)motor->feedback.speed_rpm), motor->current_limit);
+      break;
+    case MOTOR_CONTROL_DISABLED:
+    default:
+      motor->current_command = 0;
+      break;
+  }
 }
 
 /* USER CODE END 4 */
