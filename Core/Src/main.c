@@ -204,13 +204,18 @@ void HAL_FDCAN_RxFifo1Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo1ITs)
         switch (RxHeader.Identifier)
         {
           case 0x230:  // 角度目標(度数)を受信
+            // int32_tが2個必要なので8バイト
+            if (byte_len != 8U) break; // int32_tが2個必要なので8バイト
+
             int32_t rxdata_i[2];
-            u8_to_int(RxData, rxdata_i, len);   
+            u8_to_int(RxData, rxdata_i, 2U);   
             target_angle_202 = (float)rxdata_i[0] * 8192.0f / 360.0f * 36.0f;  // 前半
             target_angle_201 = (float)rxdata_i[1] * 8192.0f / 360.0f * 36.0f;  // 後半
           break;
           case motor_target:
-            u8_to_float(RxData,rxdata_f,len);
+            if (byte_len < 16U || byte_len % 4U != 0U) break; // rxdata_f[3]を読むためには最低16バイト必要
+
+            u8_to_float(RxData,rxdata_f,byte_len / 4U);
             robomas_target_angle  = rxdata_f[3]*8192.0 / 360.0 * 180.0 /M_PI*36;
           break;
           default:
@@ -235,7 +240,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         int_to_u8(&power_status, pwr_data, 1);
 
         FDCAN_TxHeaderTypeDef TxHeader_pwr = TxHeader;  
-        CAN_SEND(MOTOR_POWER_LOST_CANID, FDCAN_DLC_BYTES_8, pwr_data, &hfdcan1, &TxHeader_pwr);
+        CAN_SEND(MOTOR_POWER_LOST_CANID, 8U, pwr_data, &hfdcan1, &TxHeader_pwr);
       }
     }
   }
@@ -426,7 +431,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
       float_to_u8(motor_angle,tx_angle,1);
 
       FDCAN_TxHeaderTypeDef TxHeader_angle = TxHeader;
-      CAN_SEND(responce_CANID, FDCAN_DLC_BYTES_8, tx_angle, &hfdcan1, &TxHeader_angle);
+      CAN_SEND(responce_CANID, 8U, tx_angle, &hfdcan1, &TxHeader_angle);
 
     }
   }
@@ -1146,7 +1151,7 @@ void move_motor(Motor *motor_typedef)
     TxData[i*2] = (uint8_t)(motor_typedef[i].to_send_current >> 8);
     TxData[i*2 + 1] = (uint8_t)(motor_typedef[i].to_send_current & 0xff);
   }
-  CAN_SEND(0x200, FDCAN_DLC_BYTES_8, TxData, &hfdcan3, &TxHeader_motor);
+  CAN_SEND(0x200, 8U, TxData, &hfdcan3, &TxHeader_motor);
 }
 
 void update_total_angle(Motor *m) {
