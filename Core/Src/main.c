@@ -606,10 +606,8 @@ int main(void)
   // タイマー割り込みを有効化する前に割り込みフラグをクリアする。
   __HAL_TIM_CLEAR_IT(&htim6, TIM_IT_UPDATE);
   if (HAL_OK != HAL_TIM_Base_Start_IT(&htim6)) Error_Handler();
-  __HAL_RCC_CLEAR_RESET_FLAGS();
 
-  if (HAL_OK != interboard_comms_CAN_RxTxSettings_init(&TxHeader)) Error_Handler();
-  HAL_TIM_Base_Start_IT(&htim6);
+  __HAL_RCC_CLEAR_RESET_FLAGS();
   if (HAL_OK != motor_CAN_RxTxSettings_init(&TxHeader_motor)) Error_Handler();
 
   for (int i = 0; i < 4; i++) {
