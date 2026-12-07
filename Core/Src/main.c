@@ -38,6 +38,7 @@ typedef struct{
     volatile uint16_t can_id; 
     int16_t speed_target;
     int16_t current_target;
+    int16_t current_command;
     volatile uint16_t angle;
     volatile float current_feedback;
     volatile float lowpass_difference;
@@ -119,7 +120,6 @@ uint16_t gravity = 0;
 float syuusokuryoku = 0;
 uint8_t TxData200[8] = {0}; // ID 1-4 (0x200で送信)用
 uint8_t TxData1FF[8] = {0}; // ID 5-8 (0x1FFで送信)用
-int16_t karentobaryu = 0;
 
 uint8_t get_id = 0;
 uint8_t motor_state=0;
@@ -320,7 +320,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         motors[h].Kd = 10.0f;
         is_outer_loop = 0;
 
-        karentobaryu = (int)pid(
+        motors[h].current_command = (int)pid(
           (float)motors[h].speed_feedback, (float)motors[h].speed_target,
           motors[h].Kp, motors[h].Ki, motors[h].Kd,
           &motors[h].speed_total_difference, &motors[h].lowpass_difference,
@@ -345,7 +345,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         motors[h].Ki = 1.0f;
         motors[h].Kd = 10.0f;
         is_outer_loop = 0;
-        karentobaryu = (int)pid(
+        motors[h].current_command = (int)pid(
         (float)motors[h].speed_feedback, (float)motors[h].speed_target,
         motors[h].Kp, motors[h].Ki, motors[h].Kd,
         &motors[h].speed_total_difference, &motors[h].lowpass_difference,
@@ -357,7 +357,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         if (error_abs < SOFTZONE) {
           float scale = (float)error_abs / (float)SOFTZONE;
         if (scale < 0.2f) scale = 0.2f;
-          karentobaryu = (int)(karentobaryu * scale);
+          motors[h].current_command = (int)(motors[h].current_command * scale);
         }
 
         int speed_abs = (int)motors[h].speed_feedback;
@@ -368,7 +368,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         if (error_abs > 80)                   allowable_error[h] = 0;
 
         if (allowable_error[h]) {
-          karentobaryu = 0;
+          motors[h].current_command = 0;
           motors[h].angle_total_difference = 0;
           motors[h].speed_total_difference = 0;
           motors[h].angle_last_time_difference = 0;
@@ -380,20 +380,20 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         // motors[h].Kp = 15.0;
         // motors[h].Ki = 8.0;
         // motors[h].Kd = 0.0;
-        //karentobaryu=(int)(pid(motors[h].c_current,motors[h].cmokuhyou,motors[h].Kp,motors[h].Ki,motors[h].Kd,&motors[h].gosagoukei,&motors[h].lowpastgosa,gravity,cutoff,&motors[h].maenogosa)); 
-        karentobaryu = motors[h].current_target;
+        //motors[h].current_command=(int)(pid(motors[h].c_current,motors[h].cmokuhyou,motors[h].Kp,motors[h].Ki,motors[h].Kd,&motors[h].gosagoukei,&motors[h].lowpastgosa,gravity,cutoff,&motors[h].maenogosa)); 
+        motors[h].current_command = motors[h].current_target;
       }
 
       // 送信データの作成
       if (motors[h].can_id >= 0x201 && motors[h].can_id <= 0x204) {
         int idx = (motors[h].can_id - 0x201) * 2;
-        TxData200[idx] = (karentobaryu >> 8) & 0xFF;
-        TxData200[idx + 1] = karentobaryu & 0xFF;
+        TxData200[idx] = (motors[h].current_command >> 8) & 0xFF;
+        TxData200[idx + 1] = motors[h].current_command & 0xFF;
         send200_flag = 1;
       } else if (motors[h].can_id >= 0x205 && motors[h].can_id <= 0x208) {
         int idx = (motors[h].can_id - 0x205) * 2;
-        TxData1FF[idx] = (karentobaryu >> 8) & 0xFF;
-        TxData1FF[idx + 1] = karentobaryu & 0xFF;
+        TxData1FF[idx] = (motors[h].current_command >> 8) & 0xFF;
+        TxData1FF[idx + 1] = motors[h].current_command & 0xFF;
         send1FF_flag = 1;
       }
 
