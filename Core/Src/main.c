@@ -30,19 +30,14 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 typedef struct{
+    //モーター設定
     volatile float speed_total_difference;
     volatile float speed_last_time_difference;   
     float Kp, Ki, Kd, Ka;
-    volatile uint16_t angle_feedback;   
-    volatile int16_t speed_feedback;
     volatile uint16_t can_id; 
-    int16_t speed_target;
-    int16_t current_target;
     int16_t current_command;
     volatile uint16_t angle;
-    volatile float current_feedback;
     volatile float lowpass_difference;
-    volatile float angle_target;
     volatile float last_time_angle;
     volatile float angle_total_difference;
     volatile float angle_last_time_difference; 
@@ -50,11 +45,21 @@ typedef struct{
     volatile int16_t rotate_last_time_angle;
     volatile int32_t rotate_total_angle; 
     volatile int16_t rotate_now_angle;
-    int init_flag;
     int16_t now_current; 
     int16_t to_send_current;
+
+    // フィードバック系統
+    volatile uint16_t angle_feedback;   
+    volatile int16_t speed_feedback;
+    volatile float current_feedback;
+    int init_flag;
     volatile int32_t can_now_time;
-    
+
+    //制御目標
+    int16_t speed_target;
+    int16_t current_target;
+    volatile float angle_target;
+
 } Motor;
 
 typedef float float32_t;
@@ -70,7 +75,6 @@ typedef uint16_t float16_t;
 #define robomas_target 0x212
 #define motor_target 0x311
 #define MOTOR_POWER_LOST_CANID 0x520     //モーターの電源がきれたことをcanで送信する時のid
-
 
 #define motor_timeout_ms 500             //モーターの通信がきれてから電源がきれたと判断する時間
 #define HOMING_SPEED 500
