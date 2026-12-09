@@ -29,11 +29,11 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef enum {
-  MOTOR_CONTROL_DISABLED,
-  MOTOR_CONTROL_CURRENT,
-  MOTOR_CONTROL_SPEED,
-  MOTOR_CONTROL_POSITION,
+typedef enum { //制御モード
+  MOTOR_CONTROL_DISABLED, //出力停止
+  MOTOR_CONTROL_CURRENT,  //電流制御
+  MOTOR_CONTROL_SPEED,    //速度制御
+  MOTOR_CONTROL_POSITION, //位置制御
 } MotorControlMode;
 
 /* One controller owns both its gains and its runtime state. */
@@ -64,7 +64,7 @@ typedef struct {
   volatile int16_t current;
 } MotorTarget;
 
-typedef struct {
+typedef struct { //モーターを個別制御するための構造体
   uint16_t can_id;                        /* fixed configuration */
   MotorControlMode mode;
   int16_t speed_limit_rpm;
