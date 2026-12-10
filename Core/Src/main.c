@@ -67,8 +67,8 @@ typedef struct {
 typedef struct { //モーターを個別制御するための構造体
   uint16_t can_id;                        /* fixed configuration */
   MotorControlMode mode;
-  int16_t speed_limit_rpm;
-  int16_t current_limit;
+  int16_t speed_limit_rpm; //速度上限
+  int16_t current_limit;   //電流値上限
 
   MotorFeedback feedback;
   MotorTarget target;
@@ -95,8 +95,8 @@ typedef uint16_t float16_t;
 #define MOTOR_TIMEOUT_MS 500U
 #define HOMING_SPEED_RPM 500
 #define CONTROL_PERIOD_S 0.001f
-#define MOTOR_CURRENT_LIMIT 16384
-#define MOTOR_SPEED_LIMIT_RPM 5200
+#define MOTOR_CURRENT_LIMIT 16384   //電流値上限
+#define MOTOR_SPEED_LIMIT_RPM 5200  //速度上限
 #define ENCODER_COUNTS_PER_REV 8192
 
 enum
@@ -173,6 +173,11 @@ float pid_step(PidController *pid, float target, float feedback);
 void motor_control_update(Motor *motor, MotorControlMode active_mode);
 int16_t clamp_i16(int32_t value, int16_t limit);
 
+//操作関数
+void motor_disable(Motor *motor);
+void motor_set_current(Motor *motor, int16_t target_current);
+void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm);
+void motor_set_position_deg(Motor *motor, float target_position_deg);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -508,6 +513,10 @@ int main(void)
   for (int i = 0; i < 4; i++) {
     motor_set_home(&motors[i]);
   }
+
+  /* 0x203 を定トルク（電流指令）でテスト */
+  //motors[2].mode = MOTOR_CONTROL_SPEED;
+  //motors[2].target.speed_rpm = -600;
 
   // タイマー割り込みを有効化する前に割り込みフラグをクリアする。
   __HAL_TIM_CLEAR_IT(&htim6, TIM_IT_UPDATE);
@@ -1123,6 +1132,25 @@ void motor_control_update(Motor *motor, MotorControlMode active_mode)
   }
 }
 
+//操作関数
+void motor_disable(Motor *motor){
+  motor->mode = MOTOR_CONTROL_DISABLED;
+  motor->target.current = 0;
+  motor->current_command = 0;
+  pid_reset(&motor->position_pid);
+  pid_reset(&motor->speed_pid);
+}
+
+void motor_set_current(Motor *motor, int16_t target_current){
+  motor->target.current = clamp_i16(target_current, motor->current_limit);
+  motor->mode = MOTOR_CONTROL_CURRENT;
+}
+
+void motor_set_speed_rpm(Motor *motor, int16_t target_speed_rpm){
+  motor->target.speed_rpm = clamp_i16(target_speed_rpm, motor->speed_limit_rpm);
+  pid_reset(&motor->speed_pid);
+  motor->mode = MOTOR_CONTROL_SPEED;
+}
 /* USER CODE END 4 */
 
 /**
