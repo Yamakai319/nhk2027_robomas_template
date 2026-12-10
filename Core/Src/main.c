@@ -78,9 +78,6 @@ typedef struct { //モーターを個別制御するための構造体
   int16_t current_command;                /* final command sent to the ESC */
 } Motor;
 
-typedef float float32_t;
-typedef uint16_t float16_t;
-
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -99,14 +96,6 @@ typedef uint16_t float16_t;
 #define MOTOR_SPEED_LIMIT_RPM 5200  //速度上限
 #define ENCODER_COUNTS_PER_REV 8192
 
-enum
-{
-  TARGET_ANGLE,
-  TARGET_ANGULAR_VELOCITY,
-  K_P,
-  K_D,
-  Torque
-};
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -373,18 +362,6 @@ int _write(int file, char *ptr, int len)
   HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, 10);
   return len;
 }
-
-// void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-//   if((kokoichi_Pin==GPIO_Pin)){
-//     if(motor_state==0){
-//       motor_state=1;
-//       Elapsed_time=HAL_GetTick();
-//     }else {
-//       init_pin = 1;
-//     }
-    
-//   }
-// }
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
